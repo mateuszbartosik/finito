@@ -330,3 +330,131 @@ test("add_time adds nothing when YouTrack can't be reached", async () => {
     await t.done();
   }
 });
+
+test("fix_time changes Claude's own drafts and nothing else", async () => {
+  const t = await setup();
+  try {
+    const today = D.localDate();
+    const prev = D.addDays(D.mondayOf(today), -7);
+    const key = (await t.tool('add_time', { entries: [{ issue: 'APP-1221', minutes: 60 }] })).data.added[0].key;
+    let r = await t.tool('fix_time', { key, minutes: 45, note: 'Shorter' });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.sentence, new RegExp(`^Changed the draft ${key}: APP-1221 on ${today}, 45m\\. It isn't in YouTrack until the user submits it in Finito at http://localhost:\\d+\\.$`));
+    assert.equal(r.data.draft.minutes, 45);
+    assert.equal(r.data.draft.note, 'Shorter');
+    r = await t.tool('fix_time', { key, date: prev, type: 'rev' });
+    assert.equal(r.data.draft.date, prev);
+    assert.equal(r.data.draft.type, 'Review');
+    r = await t.tool('fix_time', { key, type: null });
+    assert.equal(r.data.draft.type, null);
+    assert.equal(t.state().drafts[0].claude, 'own');
+
+    r = await t.tool('fix_time', { key, type: 'Design' });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /APP has no “Design” work type/);
+    assert.equal((await t.tool('fix_time', { key })).text, 'Say what to change: minutes, date, type or note.');
+    assert.equal((await t.tool('fix_time', { key: 'd:999', minutes: 30 })).text, 'That draft is gone: it was removed or sent.');
+    const typed = 'd:' + (await t.api('POST', '/api/entries', { issue: 'APP-1230', dates: [today], minutes: 15 })).body.keys[0];
+    assert.equal((await t.tool('fix_time', { key: typed, minutes: 30 })).text, "That isn't a draft Claude added.");
+    const synced = (await t.api('GET', '/api/week?start=' + prev)).body.entries.find((e) => e.status === 'synced');
+    assert.equal((await t.tool('fix_time', { key: synced.key, minutes: 30 })).text, "That isn't a draft Claude added.");
+  } finally {
+    await t.done();
+  }
+});
+
+test('a draft the user changes becomes theirs', async () => {
+  const t = await setup();
+  try {
+    const key = (await t.tool('add_time', { entries: [{ issue: 'APP-1221', minutes: 60 }] })).data.added[0].key;
+    await t.api('PUT', '/api/settings', { typeDefaults: { APP: 'Research' } });
+    assert.deepEqual([t.state().drafts[0].type, t.state().drafts[0].claude], ['Research', 'own']);
+    await t.api('PATCH', '/api/entries/' + encodeURIComponent(key), { minutes: 60 });
+    assert.equal(t.state().drafts[0].claude, 'own');
+    await t.api('PATCH', '/api/entries/' + encodeURIComponent(key), { minutes: 75 });
+    assert.equal(t.state().drafts[0].claude, 'taken');
+    assert.equal((await t.api('GET', '/api/week')).body.entries.find((e) => e.key === key).byClaude, false);
+    const why = "The user changed this draft in Finito, so it's theirs now. Ask them to change it there.";
+    assert.equal((await t.tool('fix_time', { key, minutes: 30 })).text, why);
+    assert.equal((await t.tool('remove_time', { keys: [key] })).text, `Nothing was removed. ${key}: ${why}`);
+  } finally {
+    await t.done();
+  }
+});
+
+test('remove_time removes all or nothing', async () => {
+  const t = await setup();
+  try {
+    const today = D.localDate();
+    const added = (await t.tool('add_time', { entries: [{ issue: 'APP-1221', minutes: 60 }, { issue: 'APP-1230', minutes: 30 }] })).data.added;
+    const [a, b] = added.map((x) => x.key);
+    const typed = 'd:' + (await t.api('POST', '/api/entries', { issue: 'APP-1215', dates: [today], minutes: 15 })).body.keys[0];
+    let r = await t.tool('remove_time', { keys: [a, typed] });
+    assert.equal(r.isError, true);
+    assert.equal(r.text, `Nothing was removed. ${typed}: That isn't a draft Claude added.`);
+    assert.equal(t.state().drafts.length, 3);
+    r = await t.tool('remove_time', { keys: [a, b] });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.sentence, 'Removed 2 drafts from Finito.');
+    assert.deepEqual(t.state().drafts.map((d) => 'd:' + d.key), [typed]);
+    assert.equal((await t.tool('remove_time', { keys: [a] })).text, `Nothing was removed. ${a}: That draft is gone: it was removed or sent.`);
+    assert.equal((await t.tool('remove_time', { keys: [] })).text, 'Give 1 to 50 keys.');
+  } finally {
+    await t.done();
+  }
+});
+
+test('Submit sends what the sheet showed', async () => {
+  const t = await setup();
+  try {
+    const today = D.localDate();
+    const key = (await t.tool('add_time', { entries: [{ issue: 'APP-1221', minutes: 60 }] })).data.added[0].key;
+    const shown = (await t.api('GET', '/api/pending')).body.items.find((i) => i.key === key);
+    const expect = { issue: shown.issue, date: shown.date, minutes: shown.minutes, type: shown.type, text: shown.text };
+    await t.tool('fix_time', { key, minutes: 30 });
+    const before = t.mock.state.items.length;
+    let r = await t.api('POST', '/api/submit/' + encodeURIComponent(key), { expect });
+    assert.deepEqual(r.body, { ok: false, changed: true, error: 'Claude changed this after you opened Submit. Check it and send again.' });
+    assert.equal(t.mock.state.items.length, before);
+    assert.equal((await t.api('GET', '/api/pending')).body.items.find((i) => i.key === key).error, null);
+    r = await t.api('POST', '/api/submit/' + encodeURIComponent(key), { expect: { ...expect, minutes: 30 } });
+    assert.equal(r.body.ok, true, JSON.stringify(r.body));
+    assert.equal(t.mock.state.items.at(-1).minutes, 30);
+
+    const typed = 'd:' + (await t.api('POST', '/api/entries', { issue: 'APP-1230', dates: [today], minutes: 15 })).body.keys[0];
+    await t.api('PATCH', '/api/entries/' + encodeURIComponent(typed), { minutes: 20 });
+    r = await t.api('POST', '/api/submit/' + encodeURIComponent(typed), { expect: { issue: 'APP-1230', date: today, minutes: 15, type: null, text: '' } });
+    assert.equal(r.body.error, 'This changed after you opened Submit. Check it and send again.');
+  } finally {
+    await t.done();
+  }
+});
+
+test('a draft removed while the sheet is open is skipped, not sent', async () => {
+  const t = await setup();
+  try {
+    const key = (await t.tool('add_time', { entries: [{ issue: 'APP-1221', minutes: 60 }] })).data.added[0].key;
+    await t.tool('remove_time', { keys: [key] });
+    const r = await t.api('POST', '/api/submit/' + encodeURIComponent(key), { expect: { issue: 'APP-1221', date: D.localDate(), minutes: 60, type: null, text: '' } });
+    assert.deepEqual(r.body, { ok: true, skipped: true });
+  } finally {
+    await t.done();
+  }
+});
+
+test("Claude can't change a draft while Finito is sending it", async () => {
+  const t = await setup();
+  try {
+    const key = (await t.tool('add_time', { entries: [{ issue: 'APP-1221', minutes: 60 }] })).data.added[0].key;
+    t.mock.state.createDelayMs = 400;
+    const sending = t.api('POST', '/api/submit/' + encodeURIComponent(key), {});
+    await new Promise((ok) => setTimeout(ok, 100));
+    const why = 'Finito is sending this draft to YouTrack right now.';
+    assert.equal((await t.tool('fix_time', { key, minutes: 30 })).text, why);
+    assert.equal((await t.tool('remove_time', { keys: [key] })).text, `Nothing was removed. ${key}: ${why}`);
+    assert.equal((await sending).body.ok, true);
+    assert.equal(t.mock.state.items.at(-1).minutes, 60);
+  } finally {
+    await t.done();
+  }
+});
