@@ -143,3 +143,95 @@ test('mcp: guards against browsers and other hosts', async () => {
     await t.done();
   }
 });
+
+test('find_issues: by words, by ID, and the user’s own', async () => {
+  const t = await setup();
+  try {
+    let r = await t.tool('find_issues', { query: 'billing' });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.sentence, 'Found 1 issue.');
+    assert.deepEqual(r.data.issues, [{ id: 'APP-1215', summary: 'Billing: empty state for invoices', project: 'APP', resolved: false }]);
+    assert.equal(r.data.projects.APP.name, 'Product');
+    assert.ok(r.data.projects.APP.workTypes.includes('Review'));
+    assert.equal(r.data.projects.APP.defaultType, null);
+    r = await t.tool('find_issues', { query: 'app-1207' });
+    assert.equal(r.data.issues[0].id, 'APP-1207');
+    r = await t.tool('find_issues', {});
+    assert.equal(r.sentence, "The user's unresolved issues, most recently updated first.");
+    assert.ok(!r.data.issues.some((i) => i.id === 'APP-1188'));
+    r = await t.tool('find_issues', { query: 'nothing like this' });
+    assert.equal(r.sentence, 'No issues match “nothing like this”.');
+    await t.api('PUT', '/api/settings', { typeDefaults: { APP: 'Research' } });
+    r = await t.tool('find_issues', { query: 'billing' });
+    assert.equal(r.data.projects.APP.defaultType, 'Research');
+  } finally {
+    await t.done();
+  }
+});
+
+test('show_week: days, totals and statuses', async () => {
+  const t = await setup();
+  try {
+    const today = D.localDate();
+    const prev = D.addDays(D.mondayOf(today), -7);
+    let r = await t.tool('show_week', { date: D.addDays(prev, 2) });
+    assert.equal(r.isError, false, r.text);
+    assert.equal(r.sentence, `Week of ${prev} to ${D.addDays(prev, 6)}: 40h in total.`);
+    assert.equal(r.data.monday, prev);
+    assert.deepEqual(r.data.days.map((d) => d.weekday), ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+    assert.equal(r.data.days[0].minutes, 480);
+    assert.equal(r.data.days[0].entries.length, 3);
+    assert.ok(r.data.days[0].entries.every((e) => e.status === 'in YouTrack' && !('key' in e)));
+    assert.equal(r.data.days[5].workDay, false);
+    assert.equal(r.data.dailyTarget, 480);
+    assert.deepEqual(r.data.workDays, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']);
+    assert.equal(r.data.notSent, 0);
+    await t.api('POST', '/api/entries', { issue: 'APP-1230', dates: [today], minutes: 45 });
+    r = await t.tool('show_week', {});
+    const typed = r.data.days.find((d) => d.date === today).entries.find((e) => e.issue === 'APP-1230');
+    assert.equal(typed.status, 'not sent yet');
+    assert.ok(!('key' in typed));
+    assert.equal(r.data.notSent, 1);
+    assert.match(r.sentence, /, 1 change not sent yet\.$/);
+    assert.equal((await t.tool('show_week', { date: 'yesterday' })).text, '“yesterday” isn\'t a date. Use YYYY-MM-DD.');
+  } finally {
+    await t.done();
+  }
+});
+
+test("tools say when Finito isn't connected to YouTrack", async () => {
+  const t = await setup({ connect: false });
+  try {
+    const r = await t.tool('show_week', {});
+    assert.equal(r.isError, true);
+    assert.equal(r.text, "Finito isn't connected to YouTrack yet. Ask the user to connect it in Finito.");
+  } finally {
+    await t.done();
+  }
+});
+
+test('a token YouTrack turns down is a tool error, never a 401', async () => {
+  const t = await setup();
+  let app2 = null;
+  try {
+    await t.app.stop();
+    const file = path.join(t.dataDir, 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    cfg.token = 'expired';
+    fs.writeFileSync(file, JSON.stringify(cfg));
+    app2 = createApp({ port: 0, dataDir: t.dataDir });
+    const port = await app2.start();
+    const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'show_week', arguments: {} } }),
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.result.isError, true);
+    assert.equal(body.result.content[0].text, "YouTrack turned Finito's token down. Ask the user to reconnect YouTrack in Finito's Settings.");
+  } finally {
+    if (app2) await app2.stop();
+    await t.mock.stop();
+  }
+});
