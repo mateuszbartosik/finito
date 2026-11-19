@@ -892,6 +892,7 @@ kbd { font-family: var(--mono); }
 .change-state i { display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--ink-4); }
 .change.s-done .change-state { color: var(--ok); }
 .change.s-failed .change-state { color: var(--danger); }
+.change.s-gone { color: var(--ink-3); }
 .change-main { display: flex; flex-direction: column; min-width: 0; }
 .change-day { color: var(--ink-2); }
 .change-min { text-align: right; font-weight: 560; font-variant-numeric: tabular-nums; }

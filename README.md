@@ -52,6 +52,23 @@ A meeting counts when it's over, has someone besides you, and you didn't decline
 
 **How long.** A meeting counts as scheduled. A review counts from your first to your last comment, rounded up to 15 minutes. Where meetings, reviews and YouTrack activity overlap on an issue, the time counts once. Time from meetings goes in as the project's Meeting or Communication type, and reviews of other people's pull requests as Review, when the project has those types.
 
+## Connect Claude
+
+Claude can put time into Finito for you: "log 1h30 on APP-1207 for yesterday's review", or "add what we just worked on". It lands as drafts, like time you type, and nothing reaches YouTrack until you press Submit.
+
+While Finito is running, it answers Claude Code at `http://127.0.0.1:5178/mcp`. Connect it once:
+
+```sh
+claude mcp add --scope user --transport http finito http://127.0.0.1:5178/mcp
+```
+
+Claude can find issues and read a week, so it picks the right issue and doesn't log a day twice. It can add time, one entry or a week at a time, and fix or remove drafts it added. It can't submit, or touch time you typed or anything already in YouTrack. Change one of Claude's drafts and it's yours. Its drafts say "from Claude" in the editor and in Submit, and an open Finito tells you what Claude added, with Undo. If Claude changes a draft while Submit is open, Finito holds it back so you can look again.
+
+- Start Finito before you ask. If Claude can't reach it, start Finito and reconnect from `/mcp` in Claude Code.
+- With `FINITO_PORT` set, use that port in the address.
+- If YouTrack's own MCP server is connected too, deny its `log_work` tool, so time only goes through Finito: add `"mcp__youtrack__log_work"` to `permissions.deny` in `~/.claude/settings.json`, with your name for that server in place of `youtrack`.
+- To try it without touching YouTrack, run `npm run demo` and connect `http://127.0.0.1:5179/mcp`.
+
 ## Try it without touching YouTrack
 
 `npm run demo` (or double-click `demo.cmd`) opens <http://localhost:5179> against a fake YouTrack, calendar and GitHub with sample data. It starts fresh every time.
@@ -91,7 +108,7 @@ Controls float on a liquid glass layer over a quiet week. In Chrome and Edge the
 ## Where your data lives
 
 - `data/config.json`: the YouTrack address and your token, and, if you connected them, your calendar's secret address and your GitHub token, all in plain text. **Settings → Change** replaces the YouTrack ones and **Remove** clears the others; deleting the file disconnects Finito. Keep the folder private, and revoke the tokens (and reset the calendar's secret address) if this computer is ever lost.
-- `data/state.json`: drafts, edits that aren't submitted yet, the running timer, your settings, and which issue each meeting or pull request goes to. Submitted time lives only in YouTrack.
+- `data/state.json`: drafts (and which ones Claude added), edits that aren't submitted yet, the running timer, your settings, and which issue each meeting or pull request goes to. Submitted time lives only in YouTrack.
 
 Both are in `.gitignore`, so they stay out of commits.
 
@@ -100,6 +117,7 @@ Both are in `.gitignore`, so they stay out of commits.
 - Finito listens on 127.0.0.1 only. Its API refuses requests without its own header and checks the Host and Origin, so other web pages can't drive it.
 - The tokens and the calendar's address never reach the browser, and Finito won't follow a redirect from https to http with the YouTrack token.
 - It writes only your own work items. A create that times out is looked up before it's retried, so it can't land twice.
+- Claude reaches Finito at `/mcp`, which refuses browsers, can't submit, and changes only drafts Claude added.
 
 ## Troubleshooting
 
@@ -116,8 +134,8 @@ Both are in `.gitignore`, so they stay out of commits.
 
 ## Development
 
-- `npm test` runs the parser, calendar, suggestion and API tests against a fake YouTrack (`test/mock-youtrack.js`) and a fake calendar and GitHub (`test/mock-sources.js`). No install needed. CI runs them on Node 20, 22 and 24, and on Windows.
-- `server.js` starts `lib/app.js` (routes, storage, submit, timer, suggestions). `lib/youtrack.js` is the REST client, `lib/ics.js` reads calendars (recurring events and time zones included) and `lib/github.js` reads your reviews and comments.
+- `npm test` runs the parser, calendar, suggestion, API and MCP tests against a fake YouTrack (`test/mock-youtrack.js`) and a fake calendar and GitHub (`test/mock-sources.js`). No install needed. CI runs them on Node 20, 22 and 24, and on Windows.
+- `server.js` starts `lib/app.js` (routes, storage, submit, timer, suggestions). `lib/youtrack.js` is the REST client, `lib/ics.js` reads calendars (recurring events and time zones included) and `lib/github.js` reads your reviews and comments. `lib/mcp.js` answers Claude at `/mcp`, and `lib/claude.js` holds the tools Claude gets there (tests in `test/mcp.test.js`).
 - The UI is `public/app.js` (Preact + htm, vendored in `public/vendor/`, no build step). `public/glass.js` draws the refraction.
 
 ## License

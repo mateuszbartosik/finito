@@ -28,7 +28,7 @@ function createMockYouTrack({ token = 'test-token', today = D.localDate() } = {}
     ['2-7', 'APP-1000', 'Meetings and design rituals', '0-1', false],
   ].map(([id, idReadable, summary, projectId, resolved]) => ({ id, idReadable, summary, projectId, resolved: resolved ? Date.now() - 86400000 : null }));
 
-  const state = { items: [], seq: 100, failCreates: 0, landThenFail: 0, calls: [], activities: [] };
+  const state = { items: [], seq: 100, failCreates: 0, landThenFail: 0, createDelayMs: 0, calls: [], activities: [] };
 
   const findIssue = (ref) => issues.find((i) => i.id === ref || i.idReadable.toLowerCase() === String(ref).toLowerCase());
   const shapeProject = (pid) => { const p = projects[pid]; return { id: p.id, shortName: p.shortName, name: p.name }; };
@@ -148,6 +148,7 @@ function createMockYouTrack({ token = 'test-token', today = D.localDate() } = {}
       if (req.method === 'GET') return json(res, 200, state.items.filter((w) => w.issueId === iss.id).map(shapeItem));
       if (req.method === 'POST') {
         const b = await readBody(req);
+        if (state.createDelayMs) await new Promise((ok) => setTimeout(ok, state.createDelayMs));
         if (state.failCreates > 0) { state.failCreates--; return json(res, 503, { error: 'Service Unavailable' }); }
         if (!b.duration || !(b.duration.minutes > 0)) return json(res, 400, { error: 'bad_request', error_description: 'Duration is required' });
         if (b.type && !projects[iss.projectId].types.some((t) => t[0] === b.type.id)) return json(res, 400, { error: 'bad_request', error_description: 'Unknown work item type' });

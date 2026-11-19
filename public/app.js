@@ -1,5 +1,5 @@
 import { html, render, useState, useEffect, useLayoutEffect, useRef, useCallback } from './vendor/preact-htm.js';
-import { parseQuick, parseDuration, fmt, addDays, weekdayIndex, localDateOf, resolveTypeName, pad } from './parse.js';
+import { parseQuick, parseDuration, fmt, addDays, weekdayIndex, localDateOf, resolveTypeName, pad, claudeToast } from './parse.js';
 import { useGlass, useSheen } from './glass.js';
 
 // ---------- helpers ----------
@@ -586,16 +586,50 @@ function Main({ status, onReconnect, onUnauthorized }) {
     api('GET', '/issues/mine').then((r) => setMine(r.issues || [])).catch(() => {});
   }, []);
 
+  // What Claude did while the tab was hidden waits here until you come back.
+  const heard = useRef([]);
+  const announceRef = useRef(null);
+
   // Coming back to the tab picks up what changed in YouTrack meanwhile.
   useEffect(() => {
     const onVis = () => {
       const w = weekRef.current;
       if (document.visibilityState !== 'visible' || !w) return;
-      load(w.monday);
+      if (heard.current.length && announceRef.current) announceRef.current();
+      else load(w.monday);
       if (Date.now() - lastSugg.current > 5 * 60 * 1000) loadSugg(w.monday);
     };
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
+  }, []);
+
+  // Claude's changes arrive through a long poll. A short pause lets an add and a quick fix
+  // after it land in one toast.
+  useEffect(() => {
+    let alive = true;
+    let pause = null;
+    const announceSoon = () => {
+      clearTimeout(pause);
+      pause = setTimeout(() => {
+        if (document.visibilityState === 'visible' && announceRef.current) announceRef.current();
+      }, 400);
+    };
+    (async () => {
+      let rev = null;
+      while (alive) {
+        try {
+          const r = await api('GET', '/changes' + (rev === null ? '' : `?after=${rev}`));
+          if (rev !== null && r.events.length) {
+            heard.current.push(...r.events);
+            announceSoon();
+          }
+          rev = r.rev;
+        } catch (_) {
+          await new Promise((ok) => setTimeout(ok, 5000));
+        }
+      }
+    })();
+    return () => { alive = false; clearTimeout(pause); };
   }, []);
 
   const timerStart = week && week.timer ? week.timer.startedAt : null;
@@ -753,6 +787,12 @@ function Main({ status, onReconnect, onUnauthorized }) {
   const undoDrafts = (keys) => async () => {
     setToast(null);
     await run(async () => { for (const k of keys) await api('POST', `/entries/${enc('d:' + k)}/remove`, {}); }, 'Undone');
+  };
+  announceRef.current = async () => {
+    const events = heard.current.splice(0);
+    const w = await load(weekRef.current.monday);
+    const t = claudeToast(events, (w || weekRef.current).dates);
+    if (t) flash(t.msg, 'info', t.undo.length ? { label: 'Undo', fn: undoDrafts(t.undo) } : null);
   };
   const forgetSugg = (list) => setSugg((st) => ({ ...st, items: st.items.filter((x) => !list.some((s) => s.id === x.id)) }));
 
@@ -1080,7 +1120,7 @@ function Main({ status, onReconnect, onUnauthorized }) {
           const next = nextCell(cur.issue, cur.date, key, shift);
           if (next) openEditor(next.issue, next.date);
           else { setEdit(null); focusCell(cur); }
-          return commitCell(cur.issue, cur.date, text, extra);
+          return text === null ? true : commitCell(cur.issue, cur.date, text, extra);
         }}
         onClose=${(commit) => closeEditor(commit, true)}
         onAdd=${addEntry}
@@ -1548,6 +1588,7 @@ function Popover({ anchorId, onDismiss, onEscape, children, width = 340 }) {
 }
 
 const STATUS_TEXT = { synced: 'In YouTrack', draft: 'Not sent yet', edited: 'Changed · not sent yet', deleted: 'Will be removed when you submit' };
+const statusText = (e) => STATUS_TEXT[e.status] + (e.byClaude ? ' · from Claude' : '');
 const BAD_TIME = 'Use 1.5, 1h30, 90m or 1:30.';
 
 function CellEditor(props) {
@@ -1593,6 +1634,9 @@ function CellEditor(props) {
   textRef.current = text;
   typeRef.current = type;
   noteRef.current = note;
+  // An editor writes only what you changed in it, so it can't put back a value that
+  // Claude changed, or a draft Claude removed, while it was open.
+  const unchanged = () => !hasInitial && !offered && textRef.current === start;
   const done = useRef(false);
   const cancelled = useRef(false);
   const touched = useRef(false);
@@ -1629,6 +1673,7 @@ function CellEditor(props) {
     if (!single) { for (const f of flushers.current) f(); return true; }
     flushNote();
     if (item && item.status === 'deleted') return true;
+    if (unchanged()) return true;
     return props.onCommit(value(), extra());
   };
   const cancel = () => { cancelled.current = true; done.current = true; };
@@ -1665,7 +1710,7 @@ function CellEditor(props) {
       if (!validate()) return;
       done.current = true;
       flushNote();
-      props.onMove(e.key, e.shiftKey, value(), extra());
+      props.onMove(e.key, e.shiftKey, unchanged() ? null : value(), extra());
     }
   };
   const bump = (d) => {
@@ -1746,7 +1791,7 @@ function CellEditor(props) {
         ${addButton(addAnother, !item && !(parseDuration(text) > 0))}
         ${item && item.error ? html`<div class="err-line">Couldn't send: ${item.error}</div>` : null}
         <div class="ed-foot">
-          <span class=${'ed-status s-' + (item ? item.status : 'new')}>${item ? STATUS_TEXT[item.status] : 'Enter to log · Tab for the next day'}</span>
+          <span class=${'ed-status s-' + (item ? item.status : 'new')}>${item ? statusText(item) : 'Enter to log · Tab for the next day'}</span>
           <span class="grow"></span>
           ${item ? html`<button class="btn btn-sm btn-quiet danger" onClick=${() => { cancel(); props.onRemove(item); props.onClose(false); }}>Remove</button>` : null}
           <button class="btn btn-sm" onClick=${props.onTimer} disabled=${timerHere} title="Start a timer on this issue"><${Icon} name="play" size=${12} /> Timer</button>
@@ -1838,7 +1883,7 @@ function ItemRow({ e, types, cancelled, register, onPatch, onRemove, onRestore }
       onChange=${(v) => onPatch(e, { type: v || null })} />` : null}
     <input class="item-note" value=${note} placeholder="Note" aria-label="Note" onInput=${(ev) => setNote(ev.target.value)} onBlur=${saveNote} />
     <button class="icon-btn" aria-label="Remove this work item" onClick=${() => onRemove(e)}><${Icon} name="x" size=${12} stroke=${2.2} /></button>
-    ${e.status !== 'synced' ? html`<i class=${'mark-dot' + (e.error ? ' err' : '')} title=${e.error || STATUS_TEXT[e.status]}></i>` : null}
+    ${e.status !== 'synced' ? html`<i class=${'mark-dot' + (e.error ? ' err' : '')} title=${e.error || statusText(e)}></i>` : null}
   </div>`;
 }
 
@@ -1960,9 +2005,12 @@ function SubmitSheet({ week, heads, target, timer, timerMin, typesFor, issueInfo
     setSt((s) => ({ ...s, phase: 'writing', idx: 0, results: res }));
     for (let i = 0; i < items.length; i++) {
       setSt((s) => ({ ...s, idx: i }));
+      const it = items[i];
+      // A new item carries what the sheet showed, so a draft that changed since isn't sent unseen.
+      const shown = it.change === 'new' ? { expect: { issue: it.issue, date: it.date, minutes: it.minutes, type: it.type, text: it.text } } : undefined;
       let r;
       try {
-        r = await api('POST', '/submit/' + enc(items[i].key));
+        r = await api('POST', '/submit/' + enc(it.key), shown);
       } catch (e) {
         r = { ok: false, error: e.message };
         if (e.status === 401) { res[items[i].key] = r; setSt((s) => ({ ...s, phase: 'done', results: { ...res } })); onUnauthorized(); return; }
@@ -1992,7 +2040,8 @@ function SubmitSheet({ week, heads, target, timer, timerMin, typesFor, issueInfo
     if (failedBefore.length) checks.push({ kind: 'err', text: `${plural(failedBefore.length, 'change', 'changes')} failed last time and will be retried` });
   }
 
-  const okCount = Object.values(results).filter((r) => r && r.ok).length;
+  const okCount = Object.values(results).filter((r) => r && r.ok && !r.skipped).length;
+  const goneCount = Object.values(results).filter((r) => r && r.skipped).length;
   const failCount = Object.values(results).filter((r) => r && !r.ok).length;
   const retried = Object.values(results).filter((r) => r && r.retried).length;
   const n = items.length;
@@ -2001,7 +2050,7 @@ function SubmitSheet({ week, heads, target, timer, timerMin, typesFor, issueInfo
   let title = 'Send to YouTrack';
   let sub = phase === 'review' ? (n ? `${plural(n, 'change', 'changes')} · ${fmt(minutes)}` : 'Nothing to send') : '';
   if (phase === 'writing') { title = 'Sending…'; sub = `${Math.min(idx + 1, n)} of ${n}`; }
-  if (phase === 'done') { title = failCount ? 'Sent, with problems' : 'Sent'; sub = failCount ? `${okCount} of ${n} in YouTrack` : `All ${plural(n, 'change', 'changes')} are in YouTrack`; }
+  if (phase === 'done') { title = failCount ? 'Sent, with problems' : 'Sent'; sub = failCount || goneCount ? `${okCount} of ${n} in YouTrack` : `All ${plural(n, 'change', 'changes')} are in YouTrack`; }
 
   const footer = html`
     ${phase === 'review' ? html`<button class="btn btn-quiet" onClick=${onClose}>Not now</button><button class="btn btn-accent" onClick=${write} disabled=${!n}>Send ${plural(n, 'change', 'changes')}</button>` : null}
@@ -2025,15 +2074,17 @@ function SubmitSheet({ week, heads, target, timer, timerMin, typesFor, issueInfo
       ${items.map((it, i) => {
         const r = results[it.key];
         let state = 'queued';
-        if (r) state = r.ok ? 'done' : 'failed';
+        if (r) state = r.skipped ? 'gone' : r.ok ? 'done' : 'failed';
         else if (phase === 'writing' && i === idx) state = 'writing';
         const summary = st.summaries[it.issue] || issueInfo(it.issue).summary || '';
         return html`<div class=${'change s-' + state} key=${it.key}>
-          <span class="change-state" aria-label=${{ queued: 'Waiting', writing: 'Sending', done: 'Sent', failed: 'Failed' }[state]}>
+          <span class="change-state" aria-label=${{ queued: 'Waiting', writing: 'Sending', done: 'Sent', failed: 'Failed', gone: 'Not sent' }[state]}>
             ${state === 'writing' ? html`<span class="spinner sm"></span>` : state === 'done' ? html`<${Icon} name="check" size=${14} stroke=${2.6} />` : state === 'failed' ? html`<${Icon} name="x" size=${14} stroke=${2.6} />` : html`<i></i>`}
           </span>
           <span class="change-main">
             <span class="ell"><span class="mono">${it.issue}</span> <span class="muted">${it.text || summary}</span></span>
+            ${state === 'gone' ? html`<span class="muted small">${it.change === 'new' ? 'Removed meanwhile' : 'Nothing to send anymore'}</span>` : null}
+            ${it.byClaude && state !== 'gone' && state !== 'failed' ? html`<span class="muted small">From Claude</span>` : null}
             ${state === 'failed' ? html`<span class="err-text">${r.error}</span>` : !r && it.error ? html`<span class="err-text">Last time: ${it.error}</span>` : null}
             ${r && r.dropped ? html`<span class="muted small">Already deleted in YouTrack, so the edit was dropped</span>` : null}
           </span>
