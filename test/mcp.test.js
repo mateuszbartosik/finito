@@ -458,3 +458,39 @@ test("Claude can't change a draft while Finito is sending it", async () => {
     await t.done();
   }
 });
+
+test('changes: the page hears about what Claude does', async () => {
+  const t = await setup();
+  try {
+    let r = await t.api('GET', '/api/changes');
+    assert.deepEqual(r.body, { rev: 0, events: [] });
+    const waiting = t.api('GET', '/api/changes?after=0');
+    const key = (await t.tool('add_time', { entries: [{ issue: 'APP-1221', minutes: 60 }] })).data.added[0].key;
+    const bare = key.slice(2);
+    r = await waiting;
+    assert.deepEqual(r.body, { rev: 1, events: [{ rev: 1, kind: 'added', by: 'claude', drafts: [{ key: bare, issue: 'APP-1221', date: D.localDate(), minutes: 60 }] }] });
+    await t.tool('fix_time', { key, minutes: 30 });
+    await t.tool('remove_time', { keys: [key] });
+    r = await t.api('GET', '/api/changes?after=1');
+    assert.deepEqual(r.body.events.map((e) => [e.rev, e.kind, e.drafts[0].minutes]), [[2, 'changed', 30], [3, 'removed', 30]]);
+    assert.deepEqual((await t.api('GET', '/api/changes?after=99')).body, { rev: 3, events: [] });
+    await t.api('POST', '/api/entries', { issue: 'APP-1230', dates: [D.localDate()], minutes: 15 });
+    assert.equal((await t.api('GET', '/api/changes')).body.rev, 3);
+  } finally {
+    await t.done();
+  }
+});
+
+test('changes: stopping Finito ends a waiting request at once', async () => {
+  const t = await setup();
+  try {
+    const waiting = t.api('GET', '/api/changes?after=0').catch(() => null);
+    await new Promise((ok) => setTimeout(ok, 100));
+    const started = Date.now();
+    await t.app.stop();
+    assert.ok(Date.now() - started < 2000, `stop() took ${Date.now() - started} ms`);
+    await waiting;
+  } finally {
+    await t.mock.stop();
+  }
+});
