@@ -235,3 +235,98 @@ test('a token YouTrack turns down is a tool error, never a 401', async () => {
     await t.mock.stop();
   }
 });
+
+test('dates: impossible days are not dates', () => {
+  assert.equal(D.isDate('2026-02-30'), false);
+  assert.equal(D.isDate('2026-11-31'), false);
+  assert.equal(D.isDate('2024-02-29'), true);
+  assert.equal(D.isDate('2026-11-19'), true);
+});
+
+test("add_time adds drafts marked as Claude's", async () => {
+  const t = await setup();
+  try {
+    const today = D.localDate();
+    const r = await t.tool('add_time', { entries: [
+      { issue: 'app-1221', minutes: 90, date: today, type: 'rev', note: 'QA notes' },
+      { issue: 'DS-41', minutes: 30 },
+    ] });
+    assert.equal(r.isError, false, r.text);
+    assert.match(r.sentence, /^Added 2 drafts \(2h\) to Finito\. They aren't in YouTrack until the user submits them in Finito at http:\/\/localhost:\d+\.$/);
+    const [a, b] = r.data.added;
+    const { key, ...rest } = a;
+    assert.match(key, /^d:\d+$/);
+    assert.deepEqual(rest, { issue: 'APP-1221', summary: 'Design QA for the 3.2 release', date: today, minutes: 90, type: 'Review', note: 'QA notes' });
+    assert.equal(b.date, today);
+    assert.equal(b.type, null);
+    assert.ok(t.state().drafts.every((d) => d.claude === 'own'));
+    await t.api('POST', '/api/entries', { issue: 'APP-1230', dates: [today], minutes: 15 });
+    const week = (await t.api('GET', '/api/week')).body;
+    assert.equal(week.entries.find((e) => e.key === key).byClaude, true);
+    assert.equal(week.entries.find((e) => e.issue === 'APP-1230' && e.status === 'draft').byClaude, false);
+    const pending = (await t.api('GET', '/api/pending')).body.items;
+    assert.equal(pending.find((i) => i.key === key).byClaude, true);
+    assert.equal(pending.find((i) => i.issue === 'APP-1230').byClaude, false);
+    const shown = (await t.tool('show_week', {})).data.days.find((d) => d.date === today).entries.find((e) => e.key === key);
+    assert.equal(shown.byClaude, true);
+  } finally {
+    await t.done();
+  }
+});
+
+test('add_time adds nothing when one entry is wrong', async () => {
+  const t = await setup();
+  try {
+    const r = await t.tool('add_time', { entries: [
+      { issue: 'APP-1221', minutes: 60 },
+      { issue: 'NOPE-1', minutes: 30 },
+      { issue: 'APP-1221', minutes: 30, type: 'Design' },
+      { issue: 'APP-1221', minutes: 1.5 },
+      { issue: 'APP-1221', minutes: 30, date: '2026-02-30' },
+      { issue: 'APP-1221', minutes: 30, date: 'yesterday' },
+    ] });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /^Nothing was added\. Entry 2: /);
+    assert.match(r.text, /Entry 2: NOPE-1 isn't in your YouTrack, or you can't see it\./);
+    assert.match(r.text, /Entry 3: APP has no “Design” work type\./);
+    assert.match(r.text, /Entry 4: Minutes have to be a whole number from 1 to 1440 \(90 for 1h 30m\)\./);
+    assert.match(r.text, /Entry 5: “2026-02-30” isn't a date\. Use YYYY-MM-DD\./);
+    assert.match(r.text, /Entry 6: “yesterday” isn't a date\. Use YYYY-MM-DD\./);
+    assert.doesNotMatch(r.text, /Entry 1/);
+    assert.equal(t.state().drafts.length, 0);
+    assert.equal((await t.tool('add_time', { entries: [] })).text, 'Give 1 to 50 entries.');
+  } finally {
+    await t.done();
+  }
+});
+
+test('add_time warns about days already logged and very short times', async () => {
+  const t = await setup();
+  try {
+    const prev = D.addDays(D.mondayOf(D.localDate()), -7);
+    const r = await t.tool('add_time', { entries: [
+      { issue: 'APP-1207', minutes: 60, date: prev },
+      { issue: 'APP-1221', minutes: 2, date: prev },
+    ] });
+    assert.equal(r.isError, false, r.text);
+    assert.deepEqual(r.data.warnings, [
+      `APP-1207 already had 4h on ${prev}.`,
+      `APP-1221 on ${prev}: 2 minutes is very short. Minutes are whole minutes, not hours.`,
+    ]);
+  } finally {
+    await t.done();
+  }
+});
+
+test("add_time adds nothing when YouTrack can't be reached", async () => {
+  const t = await setup();
+  try {
+    await t.mock.stop();
+    const r = await t.tool('add_time', { entries: [{ issue: 'APP-1230', minutes: 30 }] });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /^Nothing was added\. Couldn't reach YouTrack/);
+    assert.equal(t.state().drafts.length, 0);
+  } finally {
+    await t.done();
+  }
+});
