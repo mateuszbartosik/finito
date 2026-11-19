@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDuration, parseQuick, fmt, resolveTypeName, addDays, weekdayIndex } from '../public/parse.js';
+import { parseDuration, parseQuick, fmt, resolveTypeName, addDays, weekdayIndex, claudeToast } from '../public/parse.js';
 
 const dates = ['2026-10-26', '2026-10-27', '2026-10-28', '2026-10-29', '2026-10-30', '2026-10-31', '2026-11-01'];
 const today = '2026-10-30';
@@ -94,4 +94,21 @@ test('type names resolve by prefix', () => {
   assert.deepEqual(resolveTypeName('dev', types), { name: 'Development' });
   assert.ok(resolveTypeName('design', types).error);
   assert.deepEqual(resolveTypeName('design', null), { name: 'design', unchecked: true });
+});
+
+test('what Claude did, in one toast', () => {
+  const ev = (rev, kind, ...drafts) => ({ rev, kind, by: 'claude', drafts: drafts.map(([key, issue, date, minutes]) => ({ key, issue, date, minutes })) });
+  const a = ['31', 'APP-1207', '2026-10-28', 90];
+  const b = ['32', 'DS-41', '2026-10-29', 30];
+  assert.deepEqual(claudeToast([ev(1, 'added', a)], dates), { msg: 'Claude added 1h 30m to APP-1207', undo: ['31'] });
+  assert.deepEqual(claudeToast([ev(1, 'added', a, b)], dates), { msg: 'Claude added 2h in 2 entries', undo: ['31', '32'] });
+  assert.deepEqual(claudeToast([ev(1, 'added', ['33', 'APP-1207', '2026-11-04', 60])], dates), { msg: 'Claude added 1h to APP-1207 (another week)', undo: ['33'] });
+  assert.deepEqual(claudeToast([ev(1, 'added', a), ev(2, 'changed', ['31', 'APP-1207', '2026-10-28', 60])], dates), { msg: 'Claude added 1h to APP-1207', undo: ['31'] });
+  assert.equal(claudeToast([ev(1, 'added', a), ev(2, 'removed', a)], dates), null);
+  assert.deepEqual(claudeToast([ev(1, 'changed', a)], dates), { msg: 'Claude changed a draft on APP-1207', undo: [] });
+  assert.deepEqual(claudeToast([ev(1, 'changed', a, b)], dates), { msg: 'Claude changed 2 drafts', undo: [] });
+  assert.deepEqual(claudeToast([ev(1, 'removed', a)], dates), { msg: 'Claude removed a draft on APP-1207', undo: [] });
+  assert.deepEqual(claudeToast([ev(1, 'changed', a), ev(2, 'removed', b)], dates), { msg: 'Claude removed a draft on DS-41', undo: [] });
+  assert.deepEqual(claudeToast([ev(1, 'removed', a, b)], dates), { msg: 'Claude removed 2 drafts', undo: [] });
+  assert.equal(claudeToast([], dates), null);
 });

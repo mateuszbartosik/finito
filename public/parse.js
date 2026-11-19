@@ -172,3 +172,31 @@ export function parseQuick(raw, { dates, today, issues = [] }) {
   r.note = rest.replace(/\s+/g, ' ').trim();
   return r;
 }
+
+// What Claude did since the page last heard, as one toast. A draft Claude added and then
+// changed counts as added, with its latest values; added and then removed, as nothing.
+export function claudeToast(events, shownDates) {
+  const seen = new Map();
+  for (const ev of events) {
+    for (const d of ev.drafts) {
+      const earlier = seen.get(d.key);
+      if (ev.kind !== 'added' && earlier && earlier.kind === 'added') {
+        if (ev.kind === 'removed') seen.delete(d.key);
+        else seen.set(d.key, { ...d, kind: 'added' });
+      } else seen.set(d.key, { ...d, kind: ev.kind });
+    }
+  }
+  const of = (kind) => [...seen.values()].filter((d) => d.kind === kind);
+  const added = of('added');
+  if (added.length) {
+    const total = fmt(added.reduce((a, d) => a + d.minutes, 0));
+    const msg = added.length === 1 ? `Claude added ${total} to ${added[0].issue}` : `Claude added ${total} in ${added.length} entries`;
+    const outside = added.some((d) => !shownDates.includes(d.date)) ? ' (another week)' : '';
+    return { msg: msg + outside, undo: added.map((d) => d.key) };
+  }
+  const removed = of('removed');
+  if (removed.length) return { msg: removed.length === 1 ? `Claude removed a draft on ${removed[0].issue}` : `Claude removed ${removed.length} drafts`, undo: [] };
+  const changed = of('changed');
+  if (changed.length) return { msg: changed.length === 1 ? `Claude changed a draft on ${changed[0].issue}` : `Claude changed ${changed.length} drafts`, undo: [] };
+  return null;
+}
