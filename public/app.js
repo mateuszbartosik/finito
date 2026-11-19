@@ -1607,8 +1607,8 @@ function CellEditor(props) {
   typeRef.current = type;
   noteRef.current = note;
   // An editor writes only what you changed in it, so it can't put back a value that
-  // Claude changed while it was open.
-  const unchanged = () => !!item && !hasInitial && textRef.current === start;
+  // Claude changed, or a draft Claude removed, while it was open.
+  const unchanged = () => !hasInitial && !offered && textRef.current === start;
   const done = useRef(false);
   const cancelled = useRef(false);
   const touched = useRef(false);
