@@ -16,14 +16,17 @@ const shims = { fs: 'web-demo/fs.js', path: 'web-demo/path.js', http: 'web-demo/
 const modules = new Map(); // relative path -> { code, deps }
 function add(rel) {
   if (modules.has(rel)) return;
-  const code = fs.readFileSync(path.join(root, rel), 'utf8');
+  const text = fs.readFileSync(path.join(root, rel), 'utf8');
+  const code = rel.endsWith('.json') ? `module.exports = ${text};` : text;
   const deps = {};
   modules.set(rel, { code, deps });
   for (const [, spec] of code.matchAll(/require\('([^']+)'\)/g)) {
     let dep;
     if (shims[spec]) dep = shims[spec];
-    else if (spec.startsWith('.')) dep = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)).replace(/(\.js)?$/, '.js');
-    else throw new Error(`${rel} needs '${spec}', which the web demo has no stand-in for.`);
+    else if (spec.startsWith('.')) {
+      const file = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
+      dep = file.endsWith('.json') ? file : file.replace(/(\.js)?$/, '.js');
+    } else throw new Error(`${rel} needs '${spec}', which the web demo has no stand-in for.`);
     deps[spec] = dep;
     add(dep);
   }

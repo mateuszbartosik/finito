@@ -70,6 +70,7 @@ async function fetch(input, init = {}) {
       headersSent: false,
       writeHead(s, h) { status = s; Object.assign(out, h || {}); this.headersSent = true; return this; },
       setHeader(k, v) { out[k] = v; },
+      once() { return this; },
       end(text) {
         this.headersSent = true;
         const ok = !(status === 204 || status === 304);
